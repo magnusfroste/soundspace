@@ -44,6 +44,7 @@ serve(async (req) => {
     const { data: songs, error: songsError } = await supabase
       .from("songs")
       .select("id, title, artist, genre, mood, duration, cover_url")
+      .is("deleted_at", null)
       .order("title");
 
     if (songsError) {

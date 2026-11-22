@@ -1,5 +1,5 @@
 import { normalizeGenre, normalizeMood } from "../_shared/metadata.ts";
-import { authorize } from "../_shared/auth.ts";
+import { authorize, isSafePublicUrl, fetchLimited } from "../_shared/auth.ts";
 import lamejs from "https://esm.sh/lamejs@1.2.1";
 
 const corsHeaders = {
@@ -124,15 +124,22 @@ Deno.serve(async (req) => {
     console.log(`Downloading audio: ${title} by ${artist} (${duration}s)`);
 
     // Download the audio file
-    const audioRes = await fetch(audioUrl);
-    if (!audioRes.ok) {
+    const MAX_BYTES = 100 * 1024 * 1024;
+    let audioRes: Response;
+    let audioBlob: ArrayBuffer;
+    try {
+      if (!isSafePublicUrl(audioUrl)) throw new Error('Invalid audio URL');
+      const r = await fetchLimited(audioUrl, MAX_BYTES);
+      audioRes = r.res;
+      const ct = (audioRes.headers.get('content-type') || '').toLowerCase();
+      if (!audioRes.ok || !(ct.startsWith('audio/') || ct === 'application/octet-stream')) throw new Error('Downloaded file is not audio');
+      audioBlob = r.bytes.buffer.slice(r.bytes.byteOffset, r.bytes.byteOffset + r.bytes.byteLength) as ArrayBuffer;
+    } catch (e) {
       return new Response(
-        JSON.stringify({ success: false, error: 'Failed to download audio from Udio CDN' }),
-        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        JSON.stringify({ success: false, error: e instanceof Error ? e.message : 'Failed to download audio from Udio CDN' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-
-    const audioBlob = await audioRes.arrayBuffer();
     const isWav = audioUrl.includes('.wav') || audioRes.headers.get('content-type')?.includes('audio/wav');
 
     // Convert WAV→MP3 if needed, otherwise keep original

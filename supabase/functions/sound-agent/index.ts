@@ -1,5 +1,5 @@
 import { normalizeGenre, normalizeMood, VALID_GENRES as SHARED_VALID_GENRES, VALID_MOODS as SHARED_VALID_MOODS } from "../_shared/metadata.ts";
-import { authorize } from "../_shared/auth.ts";
+import { authorize, isSafePublicUrl, fetchLimited } from "../_shared/auth.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import lamejs from "https://esm.sh/lamejs@1.2.1";
 
@@ -1958,14 +1958,21 @@ async function executeGenerateSongCover(args: { song_id: string; title: string; 
 
   const sb = getServiceClient(supabaseUrl);
   let imageBlob: Uint8Array;
+  const MAX_COVER_BYTES = 10 * 1024 * 1024;
   if (imageUrl.startsWith("data:")) {
+    if (!/^data:image\/(png|jpeg|webp);base64,/.test(imageUrl)) return { error: "Unsupported image type" };
+    if (imageUrl.length > MAX_COVER_BYTES * 1.4) return { error: "Image too large" };
     const base64 = imageUrl.split(",")[1];
     const binary = atob(base64);
     imageBlob = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) imageBlob[i] = binary.charCodeAt(i);
   } else {
-    const imgRes = await fetch(imageUrl);
-    imageBlob = new Uint8Array(await imgRes.arrayBuffer());
+    if (!isSafePublicUrl(imageUrl)) return { error: "Invalid image URL" };
+    try {
+      const { res: imgRes, bytes } = await fetchLimited(imageUrl, MAX_COVER_BYTES);
+      if (!imgRes.ok || !(imgRes.headers.get("content-type") || "").startsWith("image/")) return { error: "Invalid image download" };
+      imageBlob = bytes;
+    } catch (e) { return { error: e instanceof Error ? e.message : "Image download failed" }; }
   }
   const fileName = `covers/${args.song_id}.png`;
   const { error: uploadErr } = await sb.storage.from("songs").upload(fileName, imageBlob, { contentType: "image/png", upsert: true });

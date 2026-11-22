@@ -199,9 +199,14 @@ Deno.serve(async (req) => {
 
     // ── Download audio ──
     console.log(`[upload-song] Downloading: ${audioUrl.slice(0, 120)}`);
-    if (!isSafePublicUrl(audioUrl)) {
+    const allowedHosts = ["autoversio.ai", "autovarsio.ai"];
+    try { const ace = Deno.env.get("ACESTEP_API_URL"); if (ace) allowedHosts.push(new URL(ace).hostname.toLowerCase()); } catch { /* ignore */ }
+    let audioHost = "";
+    try { audioHost = new URL(audioUrl).hostname.toLowerCase(); } catch { /* invalid */ }
+    const hostAllowed = allowedHosts.some((h) => audioHost === h || audioHost.endsWith("." + h));
+    if (!isSafePublicUrl(audioUrl) || !hostAllowed) {
       return new Response(
-        JSON.stringify({ error: "audio_url must be a public http(s) URL" }),
+        JSON.stringify({ error: "audio_url must point to the ACE-Step server" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
