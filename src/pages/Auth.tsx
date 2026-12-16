@@ -64,7 +64,7 @@ export default function AuthPage() {
           navigate("/app");
         }
       } else {
-        const { error } = await signUp(email, password, next && next !== "/" ? new URL(next, window.location.origin).href : undefined);
+        const { error, signedIn } = await signUp(email, password);
         if (error) {
           if (error.message.includes("already registered")) {
             toast.error("This email is already registered. Try signing in.");
@@ -73,7 +73,15 @@ export default function AuthPage() {
           }
           return;
         }
-        toast.success("Account created! Check your email to confirm your registration.");
+        if (!signedIn) {
+          // No session came back with the new account: let the person sign in.
+          toast.success("Account created. Sign in to continue.");
+          setIsLogin(true);
+          return;
+        }
+        // A new account is signed in at once: straight into onboarding.
+        toast.success("Account created. Welcome to SoundSpace!");
+        navigate(next && next !== "/" ? next : "/onboarding", { replace: true });
       }
     } finally {
       setLoading(false);

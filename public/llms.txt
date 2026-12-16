@@ -1,12 +1,20 @@
 # SoundSpace
 
-> AI-powered background music streaming for restaurants, cafés and retail spaces.
+> Background music for cafés, restaurants and shops: a venue signs up and plays AI-made music from a shared catalogue.
 
-SoundSpace gives businesses the right soundtrack for their venue with as little effort as possible. Pick curated playlists or create your own, schedule music for different times of day, play in-store announcements, and let AI generate tracks that fit your brand and ambiance.
+SoundSpace is the player a venue uses. After sign-up a short onboarding suggests playlists that fit the place. A venue plays catalogue playlists, schedules them for different times of the week, and – where the operator has turned these on – records announcements and puts together playlists of its own from catalogue songs. Music is not made here: the catalogue is filled from outside.
 
-Built for restaurant, café and shop owners who want professional background music that just works.
+## For agents
+
+The catalogue (songs, playlists) is administered through the Model Context Protocol:
+
+- Endpoint: `https://soundspace.shipholm.dev/mcp` – MCP over Streamable HTTP (`POST`, JSON-RPC).
+- Every call needs `Authorization: Bearer <token>`. Tokens are created by an administrator of this SoundSpace on its "MCP Server" page; there is no self-service sign-up for agents.
+- `GET https://soundspace.shipholm.dev/mcp` (no token) answers JSON with the server's name, version and its list of tools.
+
+There is no A2A endpoint.
 
 ## Key links
 
-- [SoundSpace](https://soundzone.lovable.app/)
-- [Sign in / get started](https://soundzone.lovable.app/auth)
+- [SoundSpace](https://soundspace.shipholm.dev/)
+- [Sign in / get started](https://soundspace.shipholm.dev/auth)

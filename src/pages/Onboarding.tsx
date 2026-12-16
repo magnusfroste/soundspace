@@ -74,7 +74,7 @@ export default function Onboarding() {
             <div className="h-8 w-8 rounded-lg bg-primary flex items-center justify-center">
               <span className="text-primary-foreground font-bold text-sm">S</span>
             </div>
-            <span className="font-semibold text-lg">SomHonesto</span>
+            <span className="font-semibold text-lg">SoundSpace</span>
           </div>
           <Button variant="ghost" size="sm" onClick={handleSkip}>
             Skip for now

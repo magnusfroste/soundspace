@@ -1,26 +1,16 @@
 import { useState } from "react";
-import { ListMusic, Plus, Sparkles, Loader2, Trash2, Pencil, Music } from "lucide-react";
+import { ListMusic, Plus, Loader2, Trash2, Pencil, Music } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import type { Tables } from "@/integrations/supabase/types";
 
 type Playlist = Omit<Tables<"playlists">, "category"> & { playlist_songs: { count: number }[] };
-
-const COVER_STYLES = [
-  { value: "abstract-waves", label: "Abstract Waves" },
-  { value: "geometric-modern", label: "Geometric Modern" },
-  { value: "neon-glow", label: "Neon Glow" },
-  { value: "nature-organic", label: "Nature & Organic" },
-  { value: "minimalist-clean", label: "Minimalist Clean" },
-  { value: "retro-vintage", label: "Retro Vintage" },
-];
 
 export default function AdminPlaylists() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -150,9 +140,6 @@ interface PlaylistDialogProps {
 function PlaylistDialog({ open, onOpenChange, mode, playlist }: PlaylistDialogProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [coverStyle, setCoverStyle] = useState("abstract-waves");
-  const [generatedCover, setGeneratedCover] = useState<string | null>(null);
-  const [isGenerating, setIsGenerating] = useState(false);
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -161,13 +148,10 @@ function PlaylistDialog({ open, onOpenChange, mode, playlist }: PlaylistDialogPr
     if (mode === "edit" && playlist) {
       setTitle(playlist.title);
       setDescription(playlist.description || "");
-      setGeneratedCover(playlist.cover_image_url || null);
     } else {
       setTitle("");
       setDescription("");
-      setGeneratedCover(null);
     }
-    setCoverStyle("abstract-waves");
   };
 
   // Reset form when dialog opens/closes or playlist changes
@@ -179,41 +163,15 @@ function PlaylistDialog({ open, onOpenChange, mode, playlist }: PlaylistDialogPr
   };
 
   // Also reset when playlist prop changes while dialog is open
-  if (open && mode === "edit" && playlist && title !== playlist.title && !isGenerating) {
+  if (open && mode === "edit" && playlist && title !== playlist.title) {
     resetForm();
   }
 
-  const uploadCoverIfNeeded = async (coverUrl: string | null): Promise<string | null> => {
-    if (!coverUrl?.startsWith("data:")) return coverUrl;
-
-    const base64Data = coverUrl.split(",")[1];
-    const byteCharacters = atob(base64Data);
-    const byteNumbers = new Array(byteCharacters.length);
-    for (let i = 0; i < byteCharacters.length; i++) {
-      byteNumbers[i] = byteCharacters.charCodeAt(i);
-    }
-    const byteArray = new Uint8Array(byteNumbers);
-    const blob = new Blob([byteArray], { type: "image/png" });
-
-    const fileName = `covers/playlist-${Date.now()}.png`;
-    const { error: uploadError } = await supabase.storage
-      .from("songs")
-      .upload(fileName, blob, { contentType: "image/png" });
-
-    if (uploadError) throw uploadError;
-
-    const { data: urlData } = supabase.storage.from("songs").getPublicUrl(fileName);
-    return urlData.publicUrl;
-  };
-
   const createPlaylist = useMutation({
     mutationFn: async () => {
-      const coverUrl = await uploadCoverIfNeeded(generatedCover);
-
       const { error } = await supabase.from("playlists").insert({
         title,
         description: description || null,
-        cover_image_url: coverUrl || null,
       });
 
       if (error) throw error;
@@ -232,14 +190,12 @@ function PlaylistDialog({ open, onOpenChange, mode, playlist }: PlaylistDialogPr
     mutationFn: async () => {
       if (!playlist) return;
 
-      const coverUrl = await uploadCoverIfNeeded(generatedCover);
-
+      // The cover is left as it is: covers are set from outside (the studio or an agent over MCP).
       const { error } = await supabase
         .from("playlists")
         .update({
           title,
           description: description || null,
-          cover_image_url: coverUrl || null,
         })
         .eq("id", playlist.id);
 
@@ -255,54 +211,6 @@ function PlaylistDialog({ open, onOpenChange, mode, playlist }: PlaylistDialogPr
       toast({ title: "Error", description: err.message, variant: "destructive" });
     },
   });
-
-  const generateCover = async () => {
-    if (!title) {
-      toast({ title: "Enter a title first", variant: "destructive" });
-      return;
-    }
-
-    setIsGenerating(true);
-    try {
-      const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/generate-cover`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${(await supabase.auth.getSession()).data.session?.access_token ?? ""}`,
-          },
-          body: JSON.stringify({
-            prompt: `${title} playlist`,
-            style: coverStyle,
-          }),
-        }
-      );
-
-      if (response.status === 429) {
-        toast({ title: "Rate limit reached", description: "Please try again in a moment.", variant: "destructive" });
-        return;
-      }
-
-      if (response.status === 402) {
-        toast({ title: "Usage limit reached", description: "Please add credits to continue.", variant: "destructive" });
-        return;
-      }
-
-      if (!response.ok) {
-        throw new Error("Failed to generate cover");
-      }
-
-      const data = await response.json();
-      setGeneratedCover(data.imageUrl);
-      toast({ title: "Cover generated!", description: "Looking good!" });
-    } catch (err) {
-      console.error("Cover generation error:", err);
-      toast({ title: "Generation failed", description: "Please try again.", variant: "destructive" });
-    } finally {
-      setIsGenerating(false);
-    }
-  };
 
   const handleSave = () => {
     if (mode === "create") {
@@ -337,67 +245,6 @@ function PlaylistDialog({ open, onOpenChange, mode, playlist }: PlaylistDialogPr
               placeholder="Optional description..."
               rows={2}
             />
-          </div>
-
-          {/* AI Cover Generation */}
-          <div className="space-y-3 p-4 rounded-lg bg-muted/50 border border-border">
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <Sparkles className="h-4 w-4 text-primary" />
-              AI Cover Art
-            </div>
-            <div>
-              <Label className="text-xs text-muted-foreground">Style</Label>
-              <Select value={coverStyle} onValueChange={setCoverStyle}>
-                <SelectTrigger className="h-9">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {COVER_STYLES.map((s) => (
-                    <SelectItem key={s.value} value={s.value}>
-                      {s.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {generatedCover ? (
-              <div className="relative">
-                <img
-                  src={generatedCover}
-                  alt="Generated cover"
-                  className="w-full aspect-square rounded-lg object-cover"
-                />
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="absolute bottom-2 right-2"
-                  onClick={generateCover}
-                  disabled={isGenerating}
-                >
-                  {isGenerating ? <Loader2 className="h-4 w-4 animate-spin" /> : "Regenerate"}
-                </Button>
-              </div>
-            ) : (
-              <Button
-                variant="outline"
-                onClick={generateCover}
-                disabled={isGenerating || !title}
-                className="w-full"
-              >
-                {isGenerating ? (
-                  <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Generating...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4 mr-2" />
-                    Generate Cover
-                  </>
-                )}
-              </Button>
-            )}
           </div>
 
           <Button

@@ -1,12 +1,11 @@
 import { useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Home, ListMusic, Radio, LayoutDashboard, Music2, CalendarDays, Library, Sparkles, Plug, Settings, Mic, Crown, Puzzle, Users, Bot, Network, Trash2,
+  Home, ListMusic, Radio, LayoutDashboard, Music2, CalendarDays, Library, Settings, Mic, Crown, Users, Network, Trash2, AudioLines, ExternalLink,
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
-import { useModuleSettings } from "@/hooks/useModuleSettings";
 import { useProfile } from "@/hooks/useProfile";
 import {
   Sidebar,
@@ -33,40 +32,23 @@ const baseBusinessNav = [
   { title: "Now Playing", url: "/now-playing", icon: Radio },
 ];
 
-const adminNavStatic = [
+const adminNav = [
   { title: "Dashboard", url: "/admin", icon: LayoutDashboard },
-  { title: "AI Studio", url: "/admin/studio", icon: Sparkles },
   { title: "Song Library", url: "/admin/library", icon: Library },
   { title: "Manage Playlists", url: "/admin/playlists", icon: ListMusic },
   { title: "Trash", url: "/admin/trash", icon: Trash2 },
-  { title: "Integrations", url: "/admin/integrations", icon: Plug },
-  { title: "Modules", url: "/admin/modules", icon: Puzzle },
   { title: "Users", url: "/admin/users", icon: Users },
   { title: "Site Settings", url: "/admin/settings", icon: Settings },
+  { title: "MCP Server", url: "/admin/mcp", icon: Network },
 ];
+
+// The studio where music is made is an app of its own; empty = no link.
+const STUDIO_URL = (import.meta.env.VITE_STUDIO_URL ?? "").trim();
 
 export function AppSidebar() {
   const { role, signOut, user } = useAuth();
   const location = useLocation();
   const isAdmin = role === "admin";
-
-  // Fetch enabled modules to conditionally show SoundAgent
-  const { data: moduleSettings } = useModuleSettings();
-
-  const enabledModules: string[] = Array.isArray(moduleSettings?.enabled_modules) ? moduleSettings.enabled_modules : [];
-  const soundAgentEnabled = enabledModules.includes("sound-agent");
-  const mcpEnabled = enabledModules.includes("mcp");
-  // Build admin nav — conditional entries based on modules/integrations
-  const adminNav = [
-    ...adminNavStatic.slice(0, 2), // Dashboard, AI Studio
-    ...(soundAgentEnabled ? [
-      { title: "SoundAgent", url: "/admin/agent", icon: Bot },
-    ] : []),
-    ...adminNavStatic.slice(2), // rest
-    ...(mcpEnabled ? [
-      { title: "MCP Server", url: "/admin/mcp", icon: Network },
-    ] : []),
-  ];
 
   // Fetch user profile for avatar & display name
   const { data: profile } = useProfile(user?.id);
@@ -133,6 +115,17 @@ export function AppSidebar() {
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 ))}
+                {STUDIO_URL && (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton asChild>
+                      <a href={STUDIO_URL} target="_blank" rel="noopener noreferrer">
+                        <AudioLines className="h-4 w-4" />
+                        <span>Music Studio</span>
+                        <ExternalLink className="ml-auto h-3 w-3 text-muted-foreground" />
+                      </a>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                )}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>

@@ -1,353 +1,424 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { formatDistanceToNow } from "date-fns";
 import {
-  Network, Key, Activity, Shield, Copy, Eye, EyeOff,
-  RefreshCw, Wrench, Globe,
+  Network, Key, Copy, Check, Wrench, Globe, Plus, Trash2, Loader2, Terminal, AlertTriangle,
 } from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/contexts/AuthContext";
+import { generateApiToken, sha256Hex, tokenPrefix } from "@/lib/api-token";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
+import type { Tables } from "@/integrations/supabase/types";
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const MCP_ENDPOINT = `${SUPABASE_URL}/functions/v1/mcp`;
+type ApiToken = Pick<Tables<"api_tokens">, "id" | "name" | "prefix" | "created_at" | "last_used_at">;
 
-function copyText(text: string, label = "Copied") {
-  navigator.clipboard.writeText(text);
-  toast.success(`${label} copied`);
+/** What `GET /mcp` answers (public, no token). */
+interface McpInfo {
+  name?: string;
+  version?: string;
+  protocol?: string;
+  endpoint?: string;
+  tools?: Array<{ name: string; description?: string }>;
 }
 
-/* ─── Tools catalogue (mirrors the edge function) ─── */
-const TOOLS: Array<{ category: string; tools: Array<{ name: string; description: string }> }> = [
-  {
-    category: "📚 Songs",
-    tools: [
-      { name: "list_songs", description: "Search & list songs with filters (genre, mood, lyrics, prompt)." },
-      { name: "get_song", description: "Full metadata + signed file URL." },
-      { name: "update_song", description: "Update title, artist, genre, mood, prompt, lyrics, BPM, key." },
-      { name: "delete_song", description: "Soft-delete (move to trash, restorable 30 days)." },
-      { name: "restore_song", description: "Restore a song from trash." },
-      { name: "permanently_delete_song", description: "Hard delete. Requires confirm:true." },
-      { name: "upload_song", description: "Upload via source_url or base64 audio_data." },
-      { name: "download_song", description: "Get signed download URL (1h)." },
-      { name: "extract_lyrics", description: "Run STT on a song (ElevenLabs / Whisper)." },
-      { name: "generate_cover", description: "Generate AI cover art." },
-    ],
-  },
-  {
-    category: "🎵 Playlists",
-    tools: [
-      { name: "list_playlists", description: "All playlists with song counts." },
-      { name: "get_playlist", description: "Playlist with ordered songs." },
-      { name: "create_playlist", description: "Create new playlist." },
-      { name: "update_playlist", description: "Update title, description, cover." },
-      { name: "delete_playlist", description: "Delete playlist (songs kept)." },
-      { name: "add_song_to_playlist", description: "Append song to playlist." },
-      { name: "remove_song_from_playlist", description: "Remove song from playlist." },
-      { name: "reorder_playlist_songs", description: "Reorder by full song_ids array." },
-    ],
-  },
-  {
-    category: "🤖 AI Generation",
-    tools: [
-      { name: "generate_music", description: "Generate AI track via configured provider." },
-      { name: "list_ai_generations", description: "Recent generation history." },
-      { name: "save_generation_to_library", description: "Convert generation into a library song." },
-    ],
-  },
-  {
-    category: "🗑️ Trash",
-    tools: [
-      { name: "list_trash", description: "List soft-deleted songs." },
-      { name: "empty_trash", description: "Permanently delete all trashed songs." },
-    ],
-  },
-  {
-    category: "📊 Meta",
-    tools: [
-      { name: "get_stats", description: "Counts: songs, playlists, trash, generations." },
-      { name: "list_genres", description: "Unique genres in use." },
-      { name: "list_moods", description: "Unique moods in use." },
-    ],
-  },
-];
+function mcpEndpoint(): string {
+  return `${window.location.origin}/mcp`;
+}
 
-/* ─── Endpoint card ─── */
-function EndpointCard() {
+async function copyText(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(`${label} copied`);
+  } catch {
+    toast.error("Could not copy – select the text and copy it by hand");
+  }
+}
+
+function timeAgo(value: string | null): string {
+  if (!value) return "Never";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return formatDistanceToNow(date, { addSuffix: true });
+}
+
+/* ─── Endpoint ─── */
+function EndpointCard({ endpoint }: { endpoint: string }) {
   return (
     <Card>
       <CardHeader className="pb-3">
         <CardTitle className="text-sm font-semibold flex items-center gap-2">
           <Globe className="h-4 w-4 text-muted-foreground" />
-          MCP Endpoint
+          Endpoint
         </CardTitle>
-        <CardDescription>Streamable HTTP — point any MCP-compatible client here</CardDescription>
+        <CardDescription>MCP over Streamable HTTP – point any MCP client here</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="flex items-center gap-2">
-          <code className="flex-1 text-xs bg-muted/50 px-3 py-2 rounded-md font-mono truncate">
-            {MCP_ENDPOINT}
-          </code>
-          <Button variant="ghost" size="icon" onClick={() => copyText(MCP_ENDPOINT, "Endpoint")}>
+          <code className="flex-1 text-xs bg-muted/50 px-3 py-2 rounded-md font-mono truncate">{endpoint}</code>
+          <Button variant="ghost" size="icon" aria-label="Copy endpoint" onClick={() => copyText(endpoint, "Endpoint")}>
             <Copy className="h-4 w-4" />
           </Button>
         </div>
         <p className="text-xs text-muted-foreground mt-2">
-          Send <code>POST</code> with header <code>Accept: application/json, text/event-stream</code> and{" "}
-          <code>Authorization: Bearer &lt;token&gt;</code>.
+          Every call carries the header <code>Authorization: Bearer &lt;token&gt;</code> with a token from this page.
         </p>
       </CardContent>
     </Card>
   );
 }
 
-/* ─── Token card ─── */
-function TokenCard() {
+/* ─── Tokens ─── */
+function TokensCard() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [show, setShow] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [name, setName] = useState("");
+  // The clear-text token lives only here, until the dialog that shows it is closed.
+  const [newToken, setNewToken] = useState<{ name: string; token: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [revoking, setRevoking] = useState<ApiToken | null>(null);
 
-  const { data: token } = useQuery({
-    queryKey: ["mcp-token"],
+  const { data: tokens = [], isLoading, error } = useQuery({
+    queryKey: ["api-tokens"],
     queryFn: async () => {
       const { data, error } = await supabase
-        .from("site_settings")
-        .select("value")
-        .eq("key", "mcp_api_token")
-        .maybeSingle();
+        .from("api_tokens")
+        .select("id, name, prefix, created_at, last_used_at")
+        .order("created_at", { ascending: false });
       if (error) throw error;
-      return (data?.value as { token?: string | null })?.token ?? null;
+      return data as ApiToken[];
     },
   });
 
-  const rotate = useMutation({
-    mutationFn: async () => {
-      const newToken = `mcp_${crypto.randomUUID().replace(/-/g, "")}${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-      const { data: existing } = await supabase
-        .from("site_settings")
-        .select("id")
-        .eq("key", "mcp_api_token")
-        .maybeSingle();
-      if (existing) {
-        const { error } = await supabase
-          .from("site_settings")
-          .update({ value: { token: newToken } })
-          .eq("id", existing.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase
-          .from("site_settings")
-          .insert({ key: "mcp_api_token", value: { token: newToken } });
-        if (error) throw error;
-      }
-      return newToken;
+  const createToken = useMutation({
+    mutationFn: async (tokenName: string) => {
+      if (!user) throw new Error("You are not signed in");
+      if (!globalThis.crypto?.subtle) throw new Error("This browser cannot make a token here (a secure https page is needed)");
+      const token = generateApiToken();
+      const { error } = await supabase.from("api_tokens").insert({
+        name: tokenName,
+        token_hash: await sha256Hex(token),
+        prefix: tokenPrefix(token),
+        created_by: user.id,
+      });
+      if (error) throw error;
+      return { name: tokenName, token };
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["mcp-token"] });
-      toast.success("Token rotated");
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ["api-tokens"] });
+      setCreateOpen(false);
+      setName("");
+      setCopied(false);
+      setNewToken(created);
     },
-    onError: (e: Error) => toast.error("Failed: " + e.message),
+    onError: (e: Error) => toast.error(`Could not create the token: ${e.message}`),
   });
 
-  const masked = token ? `${token.slice(0, 8)}${"•".repeat(24)}${token.slice(-4)}` : null;
+  const revokeToken = useMutation({
+    mutationFn: async (token: ApiToken) => {
+      const { error } = await supabase.from("api_tokens").delete().eq("id", token.id);
+      if (error) throw error;
+      return token;
+    },
+    onSuccess: (token) => {
+      queryClient.invalidateQueries({ queryKey: ["api-tokens"] });
+      toast.success(`Token "${token.name}" revoked`);
+    },
+    onError: (e: Error) => toast.error(`Could not revoke the token: ${e.message}`),
+    onSettled: () => setRevoking(null),
+  });
+
+  const trimmedName = name.trim();
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="text-sm font-semibold flex items-center gap-2">
-          <Key className="h-4 w-4 text-muted-foreground" />
-          API Token
-        </CardTitle>
-        <CardDescription className="flex items-center gap-1">
-          <Shield className="h-3 w-3" /> Bearer token used by external MCP clients
-        </CardDescription>
+      <CardHeader className="pb-3 flex flex-row items-start justify-between gap-4 space-y-0">
+        <div className="space-y-1.5">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <Key className="h-4 w-4 text-muted-foreground" />
+            Tokens
+          </CardTitle>
+          <CardDescription>
+            One token per agent. A token gives the agent the tools below; only its fingerprint is stored here.
+          </CardDescription>
+        </div>
+        <Button size="sm" className="gap-2 flex-shrink-0" onClick={() => setCreateOpen(true)}>
+          <Plus className="h-4 w-4" />
+          New token
+        </Button>
       </CardHeader>
       <CardContent>
-        {token ? (
-          <div className="flex items-center gap-2">
-            <code className="flex-1 text-xs bg-muted/50 px-3 py-2 rounded-md font-mono truncate">
-              {show ? token : masked}
-            </code>
-            <Button variant="ghost" size="icon" onClick={() => setShow(!show)}>
-              {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </Button>
-            <Button variant="ghost" size="icon" onClick={() => copyText(token, "Token")}>
-              <Copy className="h-4 w-4" />
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => rotate.mutate()} disabled={rotate.isPending}>
-              <RefreshCw className="h-3 w-3 mr-1" /> Rotate
-            </Button>
+        {isLoading ? (
+          <div className="flex items-center justify-center py-8">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
+        ) : error ? (
+          <p className="text-sm text-destructive py-4">Could not load the tokens: {(error as Error).message}</p>
+        ) : tokens.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-4">
+            No tokens yet. Create one and give it to the agent that should administer the catalogue.
+          </p>
         ) : (
-          <Button variant="outline" size="sm" className="w-full" onClick={() => rotate.mutate()} disabled={rotate.isPending}>
-            <Key className="h-3 w-3 mr-1" /> Generate Token
-          </Button>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Token</TableHead>
+                <TableHead>Created</TableHead>
+                <TableHead>Last used</TableHead>
+                <TableHead className="w-10" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {tokens.map((token) => (
+                <TableRow key={token.id}>
+                  <TableCell className="font-medium">{token.name}</TableCell>
+                  <TableCell><code className="text-xs font-mono">{token.prefix}…</code></TableCell>
+                  <TableCell className="text-xs text-muted-foreground whitespace-nowrap" title={token.created_at}>
+                    {timeAgo(token.created_at)}
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground whitespace-nowrap" title={token.last_used_at ?? undefined}>
+                    {timeAgo(token.last_used_at)}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      aria-label={`Revoke token ${token.name}`}
+                      onClick={() => setRevoking(token)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </CardContent>
-    </Card>
-  );
-}
 
-/* ─── Tools tab ─── */
-function ToolsTab() {
-  const total = TOOLS.reduce((acc, c) => acc + c.tools.length, 0);
-  return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="text-sm font-semibold flex items-center gap-2">
-          <Wrench className="h-4 w-4 text-muted-foreground" />
-          Tools <Badge variant="secondary" className="ml-1">{total}</Badge>
-        </CardTitle>
-        <CardDescription>Available for any authenticated MCP client</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-5">
-        {TOOLS.map((cat) => (
-          <div key={cat.category}>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
-              {cat.category}
-            </h4>
-            <div className="space-y-1">
-              {cat.tools.map((t) => (
-                <div key={t.name} className="flex items-start gap-3 text-sm py-1.5 border-b border-border/40 last:border-0">
-                  <code className="text-xs font-mono text-primary bg-primary/5 px-1.5 py-0.5 rounded shrink-0 min-w-[180px]">
-                    {t.name}
-                  </code>
-                  <span className="text-muted-foreground text-xs leading-relaxed">{t.description}</span>
-                </div>
-              ))}
+      {/* Create: ask for a name */}
+      <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) setName(""); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>New token</DialogTitle>
+            <DialogDescription>
+              Name it after the agent that will use it, so you know which one to revoke later.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (trimmedName && !createToken.isPending) createToken.mutate(trimmedName);
+            }}
+          >
+            <div className="space-y-2">
+              <Label htmlFor="token-name">Name</Label>
+              <Input
+                id="token-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Music Studio"
+                maxLength={80}
+                autoFocus
+              />
             </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={!trimmedName || createToken.isPending} className="gap-2">
+                {createToken.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                Create token
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Created: show the token once */}
+      <Dialog open={!!newToken} onOpenChange={(open) => { if (!open) setNewToken(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Token "{newToken?.name}" created</DialogTitle>
+            <DialogDescription>Copy it now and give it to the agent.</DialogDescription>
+          </DialogHeader>
+          <div className="flex items-center gap-2">
+            <code className="flex-1 text-xs bg-muted/50 px-3 py-2 rounded-md font-mono break-all select-all">
+              {newToken?.token}
+            </code>
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-2 flex-shrink-0"
+              onClick={async () => {
+                if (!newToken) return;
+                await copyText(newToken.token, "Token");
+                setCopied(true);
+              }}
+            >
+              {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              Copy
+            </Button>
           </div>
-        ))}
-      </CardContent>
+          <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+            <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0 text-amber-500" />
+            <p>
+              This is the only time the token is shown. It cannot be shown again – if it is lost, revoke it and
+              create a new one.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button onClick={() => setNewToken(null)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Revoke: confirm */}
+      <AlertDialog open={!!revoking} onOpenChange={(open) => { if (!open && !revokeToken.isPending) setRevoking(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revoke token "{revoking?.name}"?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The agent that uses <code>{revoking?.prefix}…</code> loses access at once. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={revokeToken.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={revokeToken.isPending}
+              onClick={(e) => {
+                // Keep the dialog open until the row is gone.
+                e.preventDefault();
+                if (revoking) revokeToken.mutate(revoking);
+              }}
+            >
+              {revokeToken.isPending ? "Revoking…" : "Revoke"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }
 
-/* ─── Client config tab ─── */
-function ClientConfigTab() {
-  const claudeConfig = JSON.stringify(
+/* ─── Connect ─── */
+function Snippet({ title, code, label }: { title: string; code: string; label: string }) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm font-medium">{title}</p>
+        <Button variant="ghost" size="sm" className="gap-2" onClick={() => copyText(code, label)}>
+          <Copy className="h-3.5 w-3.5" />
+          Copy
+        </Button>
+      </div>
+      <pre className="text-xs bg-muted/50 p-3 rounded-md font-mono overflow-x-auto whitespace-pre">{code}</pre>
+    </div>
+  );
+}
+
+function ConnectCard({ endpoint }: { endpoint: string }) {
+  const config = JSON.stringify(
     {
       mcpServers: {
         soundspace: {
-          url: MCP_ENDPOINT,
-          headers: { Authorization: "Bearer YOUR_TOKEN_HERE" },
+          url: endpoint,
+          headers: { Authorization: "Bearer <token>" },
         },
       },
     },
     null,
     2,
   );
-
-  const curlExample = `curl -X POST ${MCP_ENDPOINT} \\
-  -H "Authorization: Bearer YOUR_TOKEN_HERE" \\
-  -H "Content-Type: application/json" \\
-  -H "Accept: application/json, text/event-stream" \\
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`;
-
-  return (
-    <div className="space-y-4">
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-semibold">Claude Desktop / Cursor</CardTitle>
-          <CardDescription>Add to your <code>mcp.json</code> config</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="relative">
-            <pre className="text-xs bg-muted/50 p-3 rounded-md overflow-x-auto font-mono">{claudeConfig}</pre>
-            <Button variant="ghost" size="icon" className="absolute top-2 right-2"
-              onClick={() => copyText(claudeConfig, "Config")}>
-              <Copy className="h-3 w-3" />
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-semibold">Test with curl</CardTitle>
-          <CardDescription>List all available tools</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="relative">
-            <pre className="text-xs bg-muted/50 p-3 rounded-md overflow-x-auto font-mono">{curlExample}</pre>
-            <Button variant="ghost" size="icon" className="absolute top-2 right-2"
-              onClick={() => copyText(curlExample, "Command")}>
-              <Copy className="h-3 w-3" />
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-/* ─── Logs tab ─── */
-function LogsTab() {
-  const { data: logs = [], isLoading } = useQuery({
-    queryKey: ["mcp-request-logs"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("a2a_request_logs" as any)
-        .select("*")
-        .eq("type", "mcp")
-        .order("created_at", { ascending: false })
-        .limit(50);
-      if (error) throw error;
-      return data as any[];
-    },
-    refetchInterval: 15_000,
-  });
+  const claudeCode = `claude mcp add --transport http soundspace ${endpoint} --header "Authorization: Bearer <token>"`;
 
   return (
     <Card>
       <CardHeader className="pb-3">
         <CardTitle className="text-sm font-semibold flex items-center gap-2">
-          <Activity className="h-4 w-4 text-muted-foreground" />
-          Request Log
+          <Terminal className="h-4 w-4 text-muted-foreground" />
+          Connect an agent
         </CardTitle>
-        <CardDescription>Recent MCP tool invocations</CardDescription>
+        <CardDescription>
+          Replace <code>&lt;token&gt;</code> with a token from this page.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <Snippet title="MCP client configuration" code={config} label="Configuration" />
+        <Snippet title="Claude Code" code={claudeCode} label="Command" />
+        <p className="text-sm text-muted-foreground">
+          Hermes, OpenClaw and other agents that speak MCP over HTTP connect the same way: this endpoint and the
+          header <code>Authorization: Bearer &lt;token&gt;</code>.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+/* ─── Tools ─── */
+function ToolsCard({ endpoint }: { endpoint: string }) {
+  const { data: info, isLoading, error } = useQuery({
+    queryKey: ["mcp-info", endpoint],
+    queryFn: async () => {
+      const response = await fetch(endpoint, { headers: { Accept: "application/json" } });
+      if (!response.ok) throw new Error(`The endpoint answered ${response.status}`);
+      return (await response.json()) as McpInfo;
+    },
+    retry: 1,
+  });
+
+  const tools = Array.isArray(info?.tools) ? info.tools : [];
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+          <Wrench className="h-4 w-4 text-muted-foreground" />
+          Tools
+          {info && <Badge variant="secondary">{tools.length}</Badge>}
+        </CardTitle>
+        <CardDescription>
+          What an agent with a token can do, as the endpoint itself lists it
+          {info?.name ? ` (${info.name}${info.version ? ` ${info.version}` : ""})` : ""}.
+        </CardDescription>
       </CardHeader>
       <CardContent>
         {isLoading ? (
-          <p className="text-sm text-muted-foreground text-center py-8">Loading…</p>
-        ) : logs.length === 0 ? (
-          <div className="text-center py-10 text-muted-foreground">
-            <Network className="h-8 w-8 mx-auto mb-2 opacity-30" />
-            <p className="text-sm">No MCP requests yet.</p>
+          <div className="flex items-center justify-center py-8">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
+        ) : error ? (
+          <p className="text-sm text-destructive py-4">
+            Could not load the tool list from {endpoint}: {(error as Error).message}
+          </p>
+        ) : tools.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-4">The endpoint lists no tools.</p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Tool</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>IP</TableHead>
-                <TableHead>Error</TableHead>
-                <TableHead className="text-right">Time</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {logs.map((log: any) => (
-                <TableRow key={log.id}>
-                  <TableCell><code className="text-xs">{log.skill_id || "—"}</code></TableCell>
-                  <TableCell>
-                    <Badge variant={log.status === "completed" ? "default" : "destructive"} className="text-xs">
-                      {log.status}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground font-mono">{log.ip_address || "—"}</TableCell>
-                  <TableCell className="text-xs text-destructive truncate max-w-[200px]">{log.error || ""}</TableCell>
-                  <TableCell className="text-right text-xs text-muted-foreground whitespace-nowrap">
-                    {new Date(log.created_at).toLocaleString()}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <div className="divide-y divide-border">
+            {tools.map((tool) => (
+              <div key={tool.name} className="py-2.5 flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-4">
+                <code className="text-xs font-mono text-primary sm:w-56 flex-shrink-0 break-all">{tool.name}</code>
+                <p className="text-sm text-muted-foreground">{tool.description || "—"}</p>
+              </div>
+            ))}
+          </div>
         )}
       </CardContent>
     </Card>
@@ -356,6 +427,8 @@ function LogsTab() {
 
 /* ─── Page ─── */
 export default function AdminMCP() {
+  const endpoint = mcpEndpoint();
+
   return (
     <div className="space-y-6">
       <div>
@@ -364,25 +437,15 @@ export default function AdminMCP() {
           MCP Server
         </h1>
         <p className="text-muted-foreground mt-1">
-          Model Context Protocol — exposes the entire platform as tools for external AI agents
+          The door for agents: an AI agent with a token administers the catalogue through the Model Context
+          Protocol.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <EndpointCard />
-        <TokenCard />
-      </div>
-
-      <Tabs defaultValue="tools">
-        <TabsList>
-          <TabsTrigger value="tools">Tools</TabsTrigger>
-          <TabsTrigger value="config">Client Config</TabsTrigger>
-          <TabsTrigger value="logs">Request Log</TabsTrigger>
-        </TabsList>
-        <TabsContent value="tools" className="mt-4"><ToolsTab /></TabsContent>
-        <TabsContent value="config" className="mt-4"><ClientConfigTab /></TabsContent>
-        <TabsContent value="logs" className="mt-4"><LogsTab /></TabsContent>
-      </Tabs>
+      <EndpointCard endpoint={endpoint} />
+      <TokensCard />
+      <ConnectCard endpoint={endpoint} />
+      <ToolsCard endpoint={endpoint} />
     </div>
   );
 }

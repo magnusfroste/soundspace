@@ -1,7 +1,6 @@
 import { normalizeGenre, normalizeMood, VALID_GENRES, VALID_MOODS } from "@/lib/metadata";
 import { useState, useRef, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Play, Pause, Music2, Sparkles, Plus, Trash2, Type, Loader2, Wand2, Download } from "lucide-react";
+import { Play, Pause, Music2, Sparkles, Plus, Trash2, Type, Loader2, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -34,14 +33,10 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { usePlayer } from "@/contexts/PlayerContext";
-import { useNavigate } from "react-router-dom";
 import type { SongWithPlaylists, PlaylistWithCount } from "@/hooks/useSongLibrary";
 import { useAddSongToPlaylist, useUpdateSong, useDeleteSong } from "@/hooks/useSongLibrary";
-import { supabase } from "@/integrations/supabase/client";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import type { ModuleSettings } from "@/lib/modules";
 
 interface SongListRowProps {
   song: SongWithPlaylists;
@@ -166,46 +161,7 @@ export function SongListRow({ song, playlistNames, playlists, allSongs, songInde
   const { currentSong, isPlaying, playQueue, togglePlay } = usePlayer();
   const addToPlaylist = useAddSongToPlaylist();
   const deleteSong = useDeleteSong();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const isCurrentSong = currentSong?.id === song.id;
-
-  // Read STT provider from module settings
-  const { data: agentSettings } = useQuery({
-    queryKey: ["site-settings", "module:sound-agent"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("site_settings")
-        .select("*")
-        .eq("key", "module:sound-agent")
-        .maybeSingle();
-      if (error) throw error;
-      return (data?.value as unknown as ModuleSettings) || { sttProvider: "elevenlabs" };
-    },
-    staleTime: 1000 * 60 * 10,
-  });
-
-  const extractLyrics = useMutation({
-    mutationFn: async () => {
-      const { data, error } = await supabase.functions.invoke("transcribe-lyrics", {
-        body: { song_id: song.id, audio_url: song.file_url, provider: agentSettings?.sttProvider || "elevenlabs" },
-      });
-      if (error) throw new Error(error.message);
-      if (!data?.success) throw new Error(data?.error || "Transcription failed");
-      return data.lyrics as string;
-    },
-    onSuccess: (lyrics) => {
-      queryClient.invalidateQueries({ queryKey: ["songs"] });
-      if (lyrics) {
-        toast.success("Lyrics extracted!");
-      } else {
-        toast.info("No vocals detected — instrumental track");
-      }
-    },
-    onError: (error: Error) => {
-      toast.error(error.message);
-    },
-  });
 
   const [downloading, setDownloading] = useState(false);
   const handleDownload = async (e: React.MouseEvent) => {
@@ -343,28 +299,7 @@ export function SongListRow({ song, playlistNames, playlists, allSongs, songInde
             </TooltipContent>
           </Tooltip>
         ) : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                className="text-muted-foreground/40 hover:text-primary transition-colors disabled:opacity-50"
-                title="Extract lyrics"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  extractLyrics.mutate();
-                }}
-                disabled={extractLyrics.isPending}
-              >
-                {extractLyrics.isPending ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Type className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <p className="text-xs">Extract lyrics (STT)</p>
-            </TooltipContent>
-          </Tooltip>
+          <span className="text-xs text-muted-foreground">—</span>
         )}
       </div>
 
@@ -390,37 +325,6 @@ export function SongListRow({ song, playlistNames, playlists, allSongs, songInde
         ) : (
           <span className="text-xs text-muted-foreground">—</span>
         )}
-      </div>
-
-      {/* Generate Similar */}
-      <div className="w-8 flex-shrink-0">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-primary"
-              onClick={(e) => {
-                e.stopPropagation();
-                const params = new URLSearchParams();
-                if (song.prompt) params.set("prompt", song.prompt);
-                if (song.genre) params.set("genre", song.genre);
-                if (song.mood) params.set("mood", song.mood);
-                if (song.bpm) params.set("bpm", String(song.bpm));
-                if (song.lyrics) params.set("lyrics", song.lyrics);
-                if (song.file_url) params.set("ref_audio", song.file_url);
-                if ((song as any).key_scale) params.set("key_scale", (song as any).key_scale);
-                if ((song as any).time_signature) params.set("time_signature", (song as any).time_signature);
-                navigate(`/admin/studio?${params.toString()}`);
-              }}
-            >
-              <Wand2 className="h-4 w-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            <p className="text-xs">Generate Similar</p>
-          </TooltipContent>
-        </Tooltip>
       </div>
 
       {/* Quick add to playlist */}
